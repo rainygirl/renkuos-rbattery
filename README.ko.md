@@ -36,9 +36,10 @@ make deploy         # 빌드 후 ~/config/non-packaged/bin 에 복사하고 트�
 32비트 x86 하이브리드에서는 기본 `g++`(gcc2)로 빌드하세요. Deskbar는 자신과
 같은 아키텍처의 리플리컨트만 로드합니다.
 
-## AI 고지
+## AI 사용 고지
 
-R Battery는 AI 코딩 도구(Anthropic의 Claude)의 도움을 받아 개발되었습니다.
+R Battery의 일부는 AI 코딩 도구(Anthropic Claude)의 도움을 받아 개발했습니다.
+모든 코드는 작성자가 검토하고 테스트했습니다.
 
 ## 라이선스
 

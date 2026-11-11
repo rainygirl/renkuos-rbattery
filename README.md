@@ -38,8 +38,8 @@ replicants of its own architecture.
 
 ## AI disclosure
 
-R Battery was developed with the assistance of AI coding tools (Anthropic's
-Claude).
+Parts of R Battery were developed with the assistance of AI coding tools
+(Anthropic's Claude). All code has been reviewed and tested by the author.
 
 ## License
 
