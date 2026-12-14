@@ -25,6 +25,12 @@ rbattery            # 트레이에 추가합니다. 재부팅 후에도 유지�
 `pkgman add-repo`가 `Operation not supported`로 실패하면 그 이미지의 네트워크
 킷에 TLS가 없는 것입니다. `https://` 대신 `http://`를 사용하세요.
 
+또는 명령 한 줄로 설치할 수도 있습니다. 아키텍처에 맞는 저장소를 알아서 고릅니다([설명](https://github.com/rainygirl/renkuos-rappmarket/blob/main/README.ko.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rbattery
+```
+
 ## 소스에서 설치
 
 Haiku 머신에서:
