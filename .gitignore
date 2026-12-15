@@ -3,3 +3,4 @@
 *.rsrc
 /rbattery
 dist/
+/tests/test_logic

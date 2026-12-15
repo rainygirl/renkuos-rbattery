@@ -3,9 +3,32 @@
 [English](README.md) | [한국어](README.ko.md)
 
 A Deskbar tray battery gauge for Haiku. The tray shows only a small battery icon;
-hover over it for the percentage and the charging state.
+hover over it for the percentage, the charging state, the time left and the
+battery health.
 
 ![The R Battery item in the Deskbar tray](docs/deskbar-tray.png)
+
+## What it shows
+
+- **Time left**: on battery the time to empty, while charging the time to
+  full. The rate is smoothed over the last few minutes (an exponential moving
+  average), and the first half minute after plugging in or unplugging is
+  skipped, so the estimate does not jump around. Until it has a minute of
+  readings it says "estimating…". If the battery reports no rate, the rate is
+  worked out from how fast the charge moves.
+- **Health**: the last full charge as a percentage of the design capacity.
+- **Battery details** (click the icon): charge, smoothed rate, health, cycle
+  count, voltage, chemistry, manufacturer, model and serial number, as far as
+  the firmware reports them. Older (pre-ACPI 4.0) firmware has no cycle count;
+  the Sony VAIO P, for one, reports "Lion" and "Sony Corporation" but no
+  cycle count, model or serial number.
+- **Notifications**: a low battery warning (15% by default) and a critical
+  one (7%), each once per discharge and armed again when the charger is
+  plugged in; optionally one when charging has finished. Set them from the
+  icon's menu or on the command line (below).
+
+The text is in English or Korean, following the preferred languages in the
+Locale preferences.
 
 ## Install with pkgman
 
@@ -21,6 +44,20 @@ rbattery            # adds the item to the tray; it comes back after a reboot
 ```
 
 To take it out of the tray: `rbattery --remove`.
+
+From the command line (no tray item needed):
+
+```sh
+rbattery --print        # one line: charge, state, health
+rbattery --info         # everything the battery reports, raw values too
+rbattery --watch 5      # a reading every 5 s with the smoothed rate, the
+                        # estimate and the notifications it would send
+rbattery --settings     # show the notification settings
+rbattery --set warning=20 critical=5 full=on    # 0 turns a warning off
+```
+
+The settings live in `~/config/settings/rbattery_settings`; a running tray item
+picks up changes made with `--set`.
 
 If `pkgman add-repo` fails with `Operation not supported`, the network kit of
 that image has no TLS; use `http://` instead of `https://`.
@@ -41,6 +78,12 @@ make deploy         # builds, copies to ~/config/non-packaged/bin and adds it to
 
 On a 32-bit x86 hybrid, build with the default `g++` (gcc2): Deskbar only loads
 replicants of its own architecture.
+
+`make test` runs the host tests of the time estimate, the notification rules and
+the translations with synthetic battery series (any C++ compiler; no Haiku
+needed). `tools/cross-build.sh <arch>` and `tools/make-hpkg.sh <arch>` build the
+binary and the package for x86_gcc2, x86_64 or arm64 from another machine with
+Docker and RenkuOS build trees.
 
 ## AI disclosure
 
