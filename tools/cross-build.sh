@@ -43,7 +43,7 @@ require_container() {
 
 source_tar() {
 	( cd "$HERE" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
-		rbattery.cpp battery_logic.h rbattery_strings.h )
+		rbattery.cpp battery_logic.h health_history.h rbattery_strings.h )
 }
 
 case "$ARCH" in

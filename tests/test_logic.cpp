@@ -3,6 +3,7 @@
 //   make test        (any C++ compiler; no Haiku needed)
 
 #include "../battery_logic.h"
+#include "../health_history.h"
 #define RBATTERY_STRINGS_TABLES_ONLY
 #include "../rbattery_strings.h"
 
@@ -316,6 +317,116 @@ TestHealth()
 }
 
 
+static HealthSample
+Sample(long day, double full, double design, long cycles)
+{
+	HealthSample s;
+	s.day = day;
+	s.full = full;
+	s.design = design;
+	s.health = BatteryHealth(full, design);
+	s.cycles = cycles;
+	s.unit = 0;
+	return s;
+}
+
+
+static void
+TestDates()
+{
+	CHECK(DaysFromCivil(1970, 1, 1) == 0);
+	CHECK(DaysFromCivil(2000, 3, 1) == 11017);
+	CHECK(DaysFromCivil(2026, 12, 18) == 20805);
+	for (long d = 18000; d < 23000; d += 7) {
+		int y, m, dd;
+		CivilFromDays(d, &y, &m, &dd);
+		CHECK(DaysFromCivil(y, m, dd) == d);
+	}
+	char text[16];
+	FormatDay(DaysFromCivil(2024, 2, 29), text, sizeof(text));
+	CHECK(strcmp(text, "2024-02-29") == 0);
+}
+
+
+// One sample per day, written and read back the same.
+static void
+TestHistoryRoundTrip()
+{
+	static HealthHistory h;
+	h.Clear();
+	long today = DaysFromCivil(2026, 12, 18);
+	CHECK(h.Record(Sample(today, 16460, 16800, -1)));
+	CHECK(!h.Record(Sample(today, 16000, 16800, -1)));		// same day
+	CHECK(h.Record(Sample(today - 3, 16600, 16800, 41)));		// out of order
+	CHECK(!h.Record(Sample(today + 1, 0, 16800, 5)));		// health unknown
+	CHECK(!h.Record(Sample(today + 1, 16000, 0, 5)));
+	CHECK(h.Count() == 2);
+	CHECK(h.At(0).day == today - 3 && h.At(0).cycles == 41);
+	CHECK(h.Last()->day == today && h.Last()->health == 98);
+	CHECK(h.HasDay(today) && !h.HasDay(today - 1));
+
+	char line[HealthHistory::kLineLength];
+	HealthHistory::FormatLine(h.At(1), line, sizeof(line));
+	CHECK(strcmp(line, "2026-12-18 16460 16800 98 - mWh") == 0);
+
+	FILE* file = tmpfile();
+	h.Write(file);
+	rewind(file);
+	char text[4096];
+	size_t got = fread(text, 1, sizeof(text) - 1, file);
+	text[got] = '\0';
+	fclose(file);
+
+	static HealthHistory back;
+	back.Parse(text);
+	CHECK(back.Count() == 2);
+	CHECK(back.At(0).day == today - 3 && back.At(0).cycles == 41
+		&& back.At(0).health == 99);
+	CHECK(back.At(1).cycles == -1 && back.At(1).full == 16460.0);
+
+	// Damaged lines and comments are skipped; the rest still reads.
+	back.Parse("# x\ngarbage\n2026-13-01 1 2 3 - mWh\n"
+		"2026-12-01 5000 6000 83 12 mAh\n2026-12-02 0 6000 0 - mWh\n"
+		"2026-12-01 4000 6000 67 13 mAh");
+	CHECK(back.Count() == 1);
+	CHECK(back.At(0).health == 83 && back.At(0).unit == 1
+		&& back.At(0).cycles == 12);
+}
+
+
+// Years of daily samples stay small: old ones thinned to one a month.
+static void
+TestHistoryThinning()
+{
+	static HealthHistory h;
+	h.Clear();
+	long start = DaysFromCivil(2016, 1, 1);
+	long end = DaysFromCivil(2026, 12, 31);
+	double full = 48000;
+	for (long d = start; d <= end; d++) {
+		h.Record(Sample(d, full, 48000, (d - start) / 2));
+		full -= 3.0;
+	}
+	CHECK(h.Count() <= HealthHistory::kMaxSamples);
+	CHECK(h.Count() >= HealthHistory::kDailyDays);
+	CHECK(h.Last()->day == end);
+	// The last kDailyDays days are all there.
+	for (long d = end - HealthHistory::kDailyDays; d <= end; d++)
+		CHECK(h.HasDay(d));
+	// Still in order, one per day.
+	for (int i = 1; i < h.Count(); i++)
+		CHECK(h.At(i).day > h.At(i - 1).day);
+
+	FILE* file = tmpfile();
+	h.Write(file);
+	long size = ftell(file);
+	fclose(file);
+	CHECK(size < 24 * 1024);
+	printf("  11 years of daily samples: %d lines, %ld bytes\n", h.Count(),
+		size);
+}
+
+
 // The printf conversions of each string, e.g. "%d%s" for "%d%% (%s)".
 static void
 Conversions(const char* format, char* out, size_t size)
@@ -371,6 +482,9 @@ main()
 	TestThresholdsOff();
 	TestCharged();
 	TestHealth();
+	TestDates();
+	TestHistoryRoundTrip();
+	TestHistoryThinning();
 	TestTranslationsMatch();
 
 	printf("%d checks, %d failed\n", sChecks, sFailures);

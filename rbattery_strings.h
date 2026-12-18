@@ -54,6 +54,16 @@ enum StringId {
 	S_N_CRITICAL_TEXT,
 	S_N_CHARGED_TITLE,
 	S_N_CHARGED_TEXT,
+	S_MENU_HEALTH,
+	S_H_TITLE,
+	S_H_CURRENT,
+	S_H_CAPACITY,
+	S_H_NOT_REPORTED,
+	S_H_CHANGE,
+	S_H_SPAN,
+	S_H_EMPTY,
+	S_H_ONE_SAMPLE,
+	S_H_NO_HISTORY,
 	S_COUNT
 };
 
@@ -95,7 +105,17 @@ static const char* const kStringsEnglish[S_COUNT] = {
 	"Battery critically low",
 	"%d%% left. Plug in the charger or save your work.",
 	"Charging finished",
-	"The battery is at %d%%."
+	"The battery is at %d%%.",
+	"Battery health\xe2\x80\xa6",
+	"Battery health",
+	"Health %d%%",
+	"Full charge %s of %s design",
+	"The battery does not report its design capacity, so its health cannot be worked out.",
+	"%+d points since %s",
+	"%d days recorded, %s to %s",
+	"No history yet.",
+	"R Battery records one sample a day while it runs; the graph fills in from tomorrow.",
+	"R Battery records one sample a day while it runs."
 };
 
 
@@ -136,7 +156,17 @@ static const char* const kStringsKorean[S_COUNT] = {
 	"배터리 매우 부족",
 	"%d%% 남았습니다. 충전기를 연결하거나 작업을 저장하세요.",
 	"충전 완료",
-	"배터리가 %d%%입니다."
+	"배터리가 %d%%입니다.",
+	"배터리 성능 기록\xe2\x80\xa6",
+	"배터리 성능 기록",
+	"배터리 성능 %d%%",
+	"완충 용량 %s / 설계 용량 %s",
+	"배터리가 설계 용량을 알려 주지 않아 성능을 계산할 수 없습니다.",
+	"%+d%%p (%s 이후)",
+	"%d일 기록, %s ~ %s",
+	"아직 기록이 없습니다.",
+	"R Battery는 실행 중에 하루 한 번 기록합니다. 내일부터 그래프가 그려집니다.",
+	"R Battery는 실행 중에 하루 한 번 기록합니다."
 };
 
 

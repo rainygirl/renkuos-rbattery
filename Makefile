@@ -3,7 +3,7 @@ CXX     ?= g++
 CXXFLAGS = -Wall -O2
 LIBS     = -lbe
 
-$(NAME): rbattery.cpp battery_logic.h rbattery_strings.h rbattery.rdef
+$(NAME): rbattery.cpp battery_logic.h health_history.h rbattery_strings.h rbattery.rdef
 	$(CXX) $(CXXFLAGS) -o $(NAME) rbattery.cpp $(LIBS)
 	rc -o $(NAME).rsrc rbattery.rdef
 	xres -o $(NAME) $(NAME).rsrc
@@ -32,7 +32,7 @@ deploy: $(NAME)
 # Host tests of the estimator, the notification rules and the translations;
 # any C++ compiler, no Haiku needed.
 HOSTCXX ?= c++
-test: tests/test_logic.cpp battery_logic.h rbattery_strings.h
+test: tests/test_logic.cpp battery_logic.h health_history.h rbattery_strings.h
 	$(HOSTCXX) -Wall -Wextra -O2 -o tests/test_logic tests/test_logic.cpp
 	./tests/test_logic
 

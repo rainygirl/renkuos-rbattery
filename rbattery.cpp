@@ -27,6 +27,20 @@
 // notifications are sent with BNotification, and the thresholds are kept in
 // ~/config/settings/rbattery_settings. Click the tray icon for the menu.
 //
+// Battery health history (see health_history.h): while the tray item (or the
+// health window) runs, one sample a day of the last full charge, the design
+// capacity, the health and the cycle count goes to
+// ~/config/settings/rbattery_health. There is no scheduler: a day on which
+// R Battery does not run simply has no sample. "Battery health..." in the
+// menu starts `rbattery --health`, a separate team, so that the window and
+// its drawing code live outside Deskbar.
+//
+// Test hook: if RBATTERY_FAKE_BATTERY names a file, or
+// ~/config/settings/rbattery_fake_battery exists, the battery is read from
+// that file instead of the driver. It holds the driver's text report (as
+// above), plus an optional "Cycle Count N". RBATTERY_TODAY=YYYY-MM-DD sets
+// the date a sample is recorded under.
+//
 // IMPORTANT - build with the PRIMARY architecture. On an x86 hybrid Haiku,
 // Deskbar is the x86_gcc2 binary and can only load add-ons of the same
 // architecture, so this must be built with the gcc2 compiler (the default
@@ -46,6 +60,7 @@
 #include <Drivers.h>
 #include <File.h>
 #include <FindDirectory.h>
+#include <Font.h>
 #include <LocaleRoster.h>
 #include <Menu.h>
 #include <MenuItem.h>
@@ -57,6 +72,7 @@
 #include <Roster.h>
 #include <String.h>
 #include <View.h>
+#include <Window.h>
 
 #include <ctype.h>
 #include <fcntl.h>
@@ -66,20 +82,25 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "battery_logic.h"
+#include "health_history.h"
 #include "rbattery_strings.h"
 
 #define APP_SIGNATURE	"application/x-vnd.rain-rbattery"
 #define REPLICANT_NAME	"rbattery"
 #define SETTINGS_NAME	"rbattery_settings"
+#define HISTORY_NAME	"rbattery_health"
+#define FAKE_NAME		"rbattery_fake_battery"
 
 static const uint32 kMsgTick = 'tick';
 static const uint32 kMsgSetWarning = 'swrn';
 static const uint32 kMsgSetCritical = 'scrt';
 static const uint32 kMsgToggleFull = 'sful';
 static const uint32 kMsgShowDetails = 'dtls';
+static const uint32 kMsgShowHealth = 'hlth';
 static const bigtime_t kInterval = 5000000;		// refresh every 5 seconds
 
 static const int32 kWarningChoices[] = { 0, 10, 15, 20, 25, 30 };
@@ -270,7 +291,29 @@ ReadOneText(int fd, acpi_status_info* status, acpi_extended_info* info,
 		BATTERY_STRING_LENGTH);
 	FindString(buf, "Type ", info->type, BATTERY_STRING_LENGTH);
 	FindString(buf, "OEM Info ", info->oem_info, BATTERY_STRING_LENGTH);
+	// Not in the driver's report; the test hook's files may have it.
+	double cycles = FindValue(buf, "Cycle Count ");
+	if (cycles >= 0) {
+		info->revision = 1;
+		info->cycles = (uint32)cycles;
+	}
 	return true;
+}
+
+
+// The test hook's file, or NULL.
+static const char*
+FakeBatteryPath(BPath* storage)
+{
+	const char* fake = getenv("RBATTERY_FAKE_BATTERY");
+	if (fake != NULL && fake[0] != '\0')
+		return fake;
+	struct stat st;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, storage, false) == B_OK
+		&& storage->Append(FAKE_NAME) == B_OK
+		&& stat(storage->Path(), &st) == 0)
+		return storage->Path();
+	return NULL;
 }
 
 
@@ -285,9 +328,14 @@ ReadBattery(BatteryReading* _reading, BatteryDetails* _details)
 	memset(&details, 0, sizeof(details));
 
 	bool rateKnown = true;
-	for (int index = 0; index < 4; index++) {
-		char path[64];
-		snprintf(path, sizeof(path), "/dev/power/acpi_battery/%d", index);
+	BPath fakeStorage;
+	const char* fake = FakeBatteryPath(&fakeStorage);
+	for (int index = 0; index < (fake != NULL ? 1 : 4); index++) {
+		char path[B_PATH_NAME_LENGTH];
+		if (fake != NULL)
+			strlcpy(path, fake, sizeof(path));
+		else
+			snprintf(path, sizeof(path), "/dev/power/acpi_battery/%d", index);
 
 		int fd = open(path, O_RDONLY | O_NONBLOCK);
 		if (fd < 0)
@@ -296,7 +344,8 @@ ReadBattery(BatteryReading* _reading, BatteryDetails* _details)
 		acpi_status_info status;
 		acpi_extended_info info;
 		bool infoValid = false;
-		bool viaIoctl = ReadOneIoctl(fd, &status, &info, &infoValid);
+		bool viaIoctl = fake == NULL
+			&& ReadOneIoctl(fd, &status, &info, &infoValid);
 		if (!viaIoctl) {
 			lseek(fd, 0, SEEK_SET);
 			if (!ReadOneText(fd, &status, &info, &infoValid)) {
@@ -429,6 +478,117 @@ SaveSettings(const AlertSettings& settings)
 	if (status == B_OK)
 		status = archive.Flatten(&file);
 	return status;
+}
+
+
+// ---- health history ----------------------------------------------------------
+
+static status_t
+HistoryPath(BPath* path)
+{
+	status_t status = find_directory(B_USER_SETTINGS_DIRECTORY, path, true);
+	if (status == B_OK)
+		status = path->Append(HISTORY_NAME);
+	return status;
+}
+
+
+// Today's local date as days since 1970-01-01 (RBATTERY_TODAY=YYYY-MM-DD
+// overrides it, for tests).
+static long
+Today()
+{
+	const char* forced = getenv("RBATTERY_TODAY");
+	int y, m, d;
+	if (forced != NULL && sscanf(forced, "%d-%d-%d", &y, &m, &d) == 3)
+		return DaysFromCivil(y, m, d);
+	time_t now = time(NULL);
+	struct tm local;
+	localtime_r(&now, &local);
+	return DaysFromCivil(local.tm_year + 1900, local.tm_mon + 1,
+		local.tm_mday);
+}
+
+
+static void
+LoadHistory(HealthHistory* history)
+{
+	history->Clear();
+	BPath path;
+	if (HistoryPath(&path) != B_OK)
+		return;
+	FILE* file = fopen(path.Path(), "r");
+	if (file == NULL)
+		return;
+	// Far more than kMaxSamples lines; a longer file is cut, not misread.
+	const size_t kMaxSize = HealthHistory::kMaxSamples
+		* HealthHistory::kLineLength;
+	char* text = (char*)malloc(kMaxSize + 1);
+	if (text != NULL) {
+		size_t got = fread(text, 1, kMaxSize, file);
+		text[got] = '\0';
+		history->Parse(text);
+		free(text);
+	}
+	fclose(file);
+}
+
+
+static status_t
+SaveHistory(const HealthHistory& history)
+{
+	BPath path;
+	status_t status = HistoryPath(&path);
+	if (status != B_OK)
+		return status;
+	BString temporary(path.Path());
+	temporary << ".new";
+	FILE* file = fopen(temporary.String(), "w");
+	if (file == NULL)
+		return B_ERROR;
+	history.Write(file);
+	bool ok = ferror(file) == 0;
+	if (fclose(file) != 0)
+		ok = false;
+	if (!ok || rename(temporary.String(), path.Path()) != 0) {
+		unlink(temporary.String());
+		return B_ERROR;
+	}
+	return B_OK;
+}
+
+
+// Today's sample from the battery's details; false if the health is unknown.
+static bool
+MakeSample(const BatteryDetails& details, long day, HealthSample* sample)
+{
+	int health = BatteryHealth(details.lastFull, details.design);
+	if (health <= 0)
+		return false;
+	sample->day = day;
+	sample->full = details.lastFull;
+	sample->design = details.design;
+	sample->health = health;
+	sample->cycles = details.hasCycles ? (long)details.cycles : -1;
+	sample->unit = details.powerUnit == 1 ? 1 : 0;
+	return true;
+}
+
+
+// Add today's sample to the file if it has none yet. Returns false only if
+// the health is unknown (so there is nothing to record today, yet).
+static bool
+RecordHealth(const BatteryDetails& details, long day)
+{
+	HealthSample sample;
+	if (!MakeSample(details, day, &sample))
+		return false;
+	HealthHistory* history = new HealthHistory;
+	LoadHistory(history);
+	if (history->Record(sample))
+		SaveHistory(*history);
+	delete history;
+	return true;
 }
 
 
@@ -701,6 +861,7 @@ private:
 	void				ApplySettings();
 	void				ShowMenu(BPoint where);
 	void				ShowDetails();
+	void				ShowHealth();
 	void				DrawBattery(BRect bounds);
 
 	bool				fValid;
@@ -712,6 +873,7 @@ private:
 	LowBatteryAlerter	fAlerter;
 	AlertSettings		fSettings;
 	time_t				fSettingsTime;
+	long				fRecordedDay;
 };
 
 
@@ -738,6 +900,7 @@ BatteryView::Init()
 	fRunner = NULL;
 	fMinutes = -2;
 	fSettingsTime = 0;
+	fRecordedDay = -1;
 	memset(&fReading, 0, sizeof(fReading));
 	memset(&fDetails, 0, sizeof(fDetails));
 	SetViewColor(B_TRANSPARENT_COLOR);
@@ -826,6 +989,9 @@ BatteryView::MessageReceived(BMessage* message)
 		case kMsgShowDetails:
 			ShowDetails();
 			return;
+		case kMsgShowHealth:
+			ShowHealth();
+			return;
 	}
 	BView::MessageReceived(message);
 }
@@ -867,6 +1033,12 @@ BatteryView::Refresh()
 		int event = fAlerter.Update(fSettings, now.percent, now.state);
 		if (event != LowBatteryAlerter::kEventNone)
 			SendNotification(event, now, minutes, -1);
+
+		// One health sample a day; the file is only touched when the day
+		// changes.
+		long today = Today();
+		if (today != fRecordedDay && RecordHealth(details, today))
+			fRecordedDay = today;
 
 		FormatReading(now, minutes, tip, sizeof(tip));
 		int health = BatteryHealth(details.lastFull, details.design);
@@ -944,6 +1116,7 @@ BatteryView::ShowMenu(BPoint where)
 	item = new BMenuItem(T(S_MENU_DETAILS), new BMessage(kMsgShowDetails));
 	item->SetEnabled(fValid);
 	menu->AddItem(item);
+	menu->AddItem(new BMenuItem(T(S_MENU_HEALTH), new BMessage(kMsgShowHealth)));
 	menu->AddSeparatorItem();
 
 	menu->AddItem(ThresholdMenu(T(S_MENU_WARNING), kMsgSetWarning,
@@ -976,6 +1149,18 @@ BatteryView::ShowDetails()
 		NULL, NULL, B_WIDTH_AS_USUAL, B_INFO_ALERT);
 	alert->SetShortcut(0, B_ESCAPE);
 	alert->Go(NULL);
+}
+
+
+// The window runs as its own team (rbattery --health), not inside Deskbar.
+void
+BatteryView::ShowHealth()
+{
+	const char* args[] = { "--health" };
+	status_t status = be_roster->Launch(APP_SIGNATURE, 1, args);
+	if (status != B_OK && status != B_ALREADY_RUNNING)
+		fprintf(stderr, "rbattery: cannot open the health window: %s\n",
+			strerror(status));
 }
 
 
@@ -1073,6 +1258,469 @@ instantiate_deskbar_item(float maxWidth, float maxHeight)
 }
 
 
+// ---- the battery health window ---------------------------------------------
+// Runs in its own team (rbattery --health): the current health on top, the
+// recorded history as a graph below.
+
+static const uint32 kMsgHealthTick = 'htck';
+static const bigtime_t kHealthInterval = 60000000;	// re-read every minute
+
+
+class HealthView : public BView {
+public:
+						HealthView(BRect frame);
+	virtual				~HealthView();
+
+	virtual void		AttachedToWindow();
+	virtual void		Draw(BRect updateRect);
+	virtual void		FrameResized(float width, float height);
+	virtual void		MessageReceived(BMessage* message);
+
+	void				Reload();
+
+private:
+	float				DrawHeader(float y);
+	void				DrawGraph(BRect frame);
+	void				DrawEmpty(BRect frame, const char* text);
+	void				SetSmallColor(float tint);
+
+	bool				fValid;
+	BatteryReading		fReading;
+	BatteryDetails		fDetails;
+	HealthHistory*		fHistory;
+	BMessageRunner*		fRunner;
+};
+
+
+HealthView::HealthView(BRect frame)
+	:
+	BView(frame, "health", B_FOLLOW_ALL,
+		B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE),
+	fValid(false),
+	fHistory(new HealthHistory),
+	fRunner(NULL)
+{
+	memset(&fReading, 0, sizeof(fReading));
+	memset(&fDetails, 0, sizeof(fDetails));
+	SetViewColor(ui_color(B_PANEL_BACKGROUND_COLOR));
+	SetLowColor(ViewColor());
+}
+
+
+HealthView::~HealthView()
+{
+	delete fRunner;
+	delete fHistory;
+}
+
+
+void
+HealthView::AttachedToWindow()
+{
+	BView::AttachedToWindow();
+	Reload();
+	BMessage tick(kMsgHealthTick);
+	fRunner = new BMessageRunner(BMessenger(this), &tick, kHealthInterval);
+}
+
+
+void
+HealthView::MessageReceived(BMessage* message)
+{
+	if (message->what == kMsgHealthTick) {
+		Reload();
+		return;
+	}
+	BView::MessageReceived(message);
+}
+
+
+// Read the battery, record today's sample if there is none yet, and read the
+// history back.
+void
+HealthView::Reload()
+{
+	fValid = ReadBattery(&fReading, &fDetails);
+	if (fValid)
+		RecordHealth(fDetails, Today());
+	LoadHistory(fHistory);
+	Invalidate();
+}
+
+
+void
+HealthView::FrameResized(float width, float height)
+{
+	BView::FrameResized(width, height);
+	Invalidate();
+}
+
+
+void
+HealthView::SetSmallColor(float tint)
+{
+	SetHighColor(tint_color(ui_color(B_PANEL_TEXT_COLOR), tint));
+}
+
+
+static void
+DayLabel(long day, char* text, size_t size)
+{
+	FormatDay(day, text, size);
+}
+
+
+// The figures on top; returns the y below them.
+float
+HealthView::DrawHeader(float y)
+{
+	const float left = 14.0f;
+	font_height plainHeight;
+	be_plain_font->GetHeight(&plainHeight);
+	float lineHeight = ceilf(plainHeight.ascent + plainHeight.descent
+		+ plainHeight.leading) + 2.0f;
+
+	BFont big(be_bold_font);
+	big.SetSize(be_bold_font->Size() * 1.8f);
+	font_height bigHeight;
+	big.GetHeight(&bigHeight);
+
+	char line[256];
+	int health = fValid ? BatteryHealth(fDetails.lastFull, fDetails.design)
+		: -1;
+
+	// The headline: the health, or why there is none.
+	SetFont(&big);
+	SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
+	y += ceilf(bigHeight.ascent);
+	if (health > 0)
+		snprintf(line, sizeof(line), T(S_H_CURRENT), health);
+	else if (!fValid)
+		strlcpy(line, T(S_NO_BATTERY), sizeof(line));
+	else
+		strlcpy(line, T(S_H_TITLE), sizeof(line));
+	DrawString(line, BPoint(left, y));
+	y += ceilf(bigHeight.descent) + 6.0f;
+
+	SetFont(be_plain_font);
+	if (health > 0) {
+		char a[32], b[32];
+		FormatAmount(fDetails.lastFull, fDetails, false, a, sizeof(a));
+		FormatAmount(fDetails.design, fDetails, false, b, sizeof(b));
+		snprintf(line, sizeof(line), T(S_H_CAPACITY), a, b);
+		y += lineHeight;
+		DrawString(line, BPoint(left, y));
+	} else if (fValid) {
+		y += lineHeight;
+		DrawString(T(S_H_NOT_REPORTED), BPoint(left, y));
+	}
+	if (fValid) {
+		if (fDetails.hasCycles)
+			snprintf(line, sizeof(line), T(S_D_CYCLES),
+				(unsigned)fDetails.cycles);
+		else
+			strlcpy(line, T(S_D_CYCLES_NA), sizeof(line));
+		y += lineHeight;
+		DrawString(line, BPoint(left, y));
+	}
+
+	// The change since the first sample.
+	if (fHistory->Count() >= 2) {
+		const HealthSample& first = fHistory->At(0);
+		const HealthSample* last = fHistory->Last();
+		char date[16];
+		DayLabel(first.day, date, sizeof(date));
+		snprintf(line, sizeof(line), T(S_H_CHANGE),
+			last->health - first.health, date);
+		y += lineHeight;
+		SetSmallColor(B_DARKEN_1_TINT);
+		DrawString(line, BPoint(left, y));
+		SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
+	}
+	return y + 12.0f;
+}
+
+
+void
+HealthView::DrawEmpty(BRect frame, const char* text)
+{
+	SetHighColor(tint_color(ViewColor(), B_DARKEN_1_TINT));
+	StrokeRect(frame);
+	SetSmallColor(B_LIGHTEN_1_TINT);
+	float width = StringWidth(text);
+	font_height height;
+	GetFontHeight(&height);
+	float x = frame.left + (frame.Width() - width) / 2.0f;
+	if (x < frame.left + 6.0f)
+		x = frame.left + 6.0f;
+	DrawString(text, BPoint(x, frame.top + frame.Height() / 2.0f
+		+ height.ascent / 2.0f));
+}
+
+
+// Health in percent over the recorded days.
+void
+HealthView::DrawGraph(BRect frame)
+{
+	int count = fHistory->Count();
+	if (count == 0) {
+		DrawEmpty(frame, T(S_H_NO_HISTORY));
+		return;
+	}
+
+	font_height fontHeight;
+	GetFontHeight(&fontHeight);
+	float textHeight = ceilf(fontHeight.ascent + fontHeight.descent);
+
+	// Leave room for the percent labels on the left and the dates below.
+	float labelWidth = StringWidth("100%") + 8.0f;
+	BRect plot(frame.left + labelWidth, frame.top + textHeight / 2.0f,
+		frame.right - 8.0f, frame.bottom - textHeight - 8.0f);
+	if (plot.Width() < 40.0f || plot.Height() < 30.0f)
+		return;
+
+	// The vertical range: from a little below the lowest sample (in steps of
+	// ten) to at least 100%.
+	int low = 1000, high = 0;
+	for (int k = 0; k < count; k++) {
+		int h = fHistory->At(k).health;
+		if (h < low)
+			low = h;
+		if (h > high)
+			high = h;
+	}
+	int bottom = ((low - 5) / 10) * 10;
+	if (bottom < 0)
+		bottom = 0;
+	int top = ((high + 9) / 10) * 10;
+	if (top < 100)
+		top = 100;
+	if (top - bottom < 20)
+		bottom = top - 20;
+	int step = top - bottom <= 50 ? 10 : (top - bottom <= 100 ? 20 : 50);
+
+	long firstDay = fHistory->At(0).day;
+	long lastDay = fHistory->Last()->day;
+	long span = lastDay - firstDay;
+
+	rgb_color document = ui_color(B_DOCUMENT_BACKGROUND_COLOR);
+	SetHighColor(document);
+	FillRect(plot);
+
+	// Grid and percent labels.
+	rgb_color grid = tint_color(document, B_DARKEN_1_TINT);
+	for (int p = bottom; p <= top; p += step) {
+		float y = plot.bottom - (p - bottom) * plot.Height() / (top - bottom);
+		SetHighColor(p == 100 ? tint_color(document, B_DARKEN_3_TINT) : grid);
+		StrokeLine(BPoint(plot.left, y), BPoint(plot.right, y));
+		char label[16];
+		snprintf(label, sizeof(label), "%d%%", p);
+		SetSmallColor(B_NO_TINT);
+		DrawString(label, BPoint(plot.left - 6.0f - StringWidth(label),
+			y + fontHeight.ascent / 2.0f - 1.0f));
+	}
+	SetHighColor(tint_color(document, B_DARKEN_2_TINT));
+	StrokeRect(plot);
+
+	// The samples: a line through them and a dot on each (dots only while
+	// they do not crowd each other).
+	BRect inner = plot.InsetByCopy(6.0f, 0.0f);
+	rgb_color lineColor = make_color(40, 120, 210);
+	SetHighColor(lineColor);
+	SetPenSize(2.0f);
+	BPoint previous;
+	bool dots = span == 0 || inner.Width() / count >= 6.0f;
+	for (int i = 0; i < count; i++) {
+		const HealthSample& sample = fHistory->At(i);
+		float x = span > 0
+			? inner.left + (sample.day - firstDay) * inner.Width() / span
+			: inner.left + inner.Width() / 2.0f;
+		float y = plot.bottom
+			- (sample.health - bottom) * plot.Height() / (top - bottom);
+		if (y < plot.top)
+			y = plot.top;
+		BPoint point(x, y);
+		if (i > 0)
+			StrokeLine(previous, point);
+		previous = point;
+	}
+	SetPenSize(1.0f);
+	if (dots) {
+		for (int j = 0; j < count; j++) {
+			const HealthSample& sample = fHistory->At(j);
+			float x = span > 0
+				? inner.left + (sample.day - firstDay) * inner.Width() / span
+				: inner.left + inner.Width() / 2.0f;
+			float y = plot.bottom
+				- (sample.health - bottom) * plot.Height() / (top - bottom);
+			if (y < plot.top)
+				y = plot.top;
+			FillEllipse(BPoint(x, y), 2.5f, 2.5f);
+		}
+	}
+
+	// The first and the last date under the graph.
+	char first[16], last[16];
+	DayLabel(firstDay, first, sizeof(first));
+	DayLabel(lastDay, last, sizeof(last));
+	float dateY = plot.bottom + 4.0f + fontHeight.ascent;
+	SetSmallColor(B_NO_TINT);
+	if (span > 0) {
+		DrawString(first, BPoint(plot.left, dateY));
+		DrawString(last, BPoint(plot.right - StringWidth(last), dateY));
+	} else
+		DrawString(first, BPoint(plot.left + (plot.Width()
+			- StringWidth(first)) / 2.0f, dateY));
+}
+
+
+void
+HealthView::Draw(BRect updateRect)
+{
+	(void)updateRect;
+	BRect bounds = Bounds();
+	float y = DrawHeader(10.0f);
+
+	SetFont(be_plain_font);
+	font_height fontHeight;
+	GetFontHeight(&fontHeight);
+	float lineHeight = ceilf(fontHeight.ascent + fontHeight.descent
+		+ fontHeight.leading) + 2.0f;
+
+	// The footer: how much history there is.
+	char footer[256];
+	int count = fHistory->Count();
+	if (count >= 2) {
+		char first[16], last[16];
+		DayLabel(fHistory->At(0).day, first, sizeof(first));
+		DayLabel(fHistory->Last()->day, last, sizeof(last));
+		snprintf(footer, sizeof(footer), T(S_H_SPAN), count, first, last);
+	} else if (count == 1)
+		strlcpy(footer, T(S_H_ONE_SAMPLE), sizeof(footer));
+	else
+		strlcpy(footer, T(S_H_EMPTY), sizeof(footer));
+
+	BFont small(be_plain_font);
+	small.SetSize(be_plain_font->Size() * 0.9f);
+	SetFont(&small);
+	font_height smallHeight;
+	small.GetHeight(&smallHeight);
+	float footerY = bounds.bottom - 10.0f - ceilf(smallHeight.descent);
+
+	BRect graph(14.0f, y, bounds.right - 14.0f,
+		footerY - ceilf(smallHeight.ascent) - lineHeight / 2.0f);
+	DrawGraph(graph);
+
+	SetFont(&small);
+	SetSmallColor(B_LIGHTEN_1_TINT);
+	DrawString(footer, BPoint(14.0f, footerY));
+}
+
+
+class HealthWindow : public BWindow {
+public:
+	HealthWindow()
+		:
+		BWindow(BRect(0, 0, 499, 379), T(S_H_TITLE), B_TITLED_WINDOW,
+			B_ASYNCHRONOUS_CONTROLS)
+	{
+		SetSizeLimits(340, 2000, 280, 2000);
+		fView = new HealthView(Bounds());
+		AddChild(fView);
+		CenterOnScreen();
+	}
+
+	virtual bool QuitRequested()
+	{
+		be_app->PostMessage(B_QUIT_REQUESTED);
+		return true;
+	}
+
+	void Reload()
+	{
+		if (LockLooper()) {
+			fView->Reload();
+			UnlockLooper();
+		}
+	}
+
+private:
+	HealthView*	fView;
+};
+
+
+// ---- the tray item -----------------------------------------------------------
+
+static void
+UpdateTray(bool remove)
+{
+	BDeskbar deskbar;
+
+	if (deskbar.HasItem(REPLICANT_NAME))
+		deskbar.RemoveItem(REPLICANT_NAME);
+
+	if (!remove) {
+		app_info info;
+		if (be_app->GetAppInfo(&info) == B_OK) {
+			int32 id;
+			if (deskbar.AddItem(&info.ref, &id) != B_OK)
+				fprintf(stderr, "could not add the tray item\n");
+		}
+	}
+}
+
+
+// rbattery --health. The application is single-launch: running rbattery
+// again while the window is open lands here as B_ARGV_RECEIVED (or
+// B_SILENT_RELAUNCH without arguments), so those still do their job.
+class HealthApp : public BApplication {
+public:
+	HealthApp()
+		:
+		BApplication(APP_SIGNATURE),
+		fWindow(NULL)
+	{
+	}
+
+	virtual void ReadyToRun()
+	{
+		fWindow = new HealthWindow;
+		fWindow->Show();
+	}
+
+	virtual void ArgvReceived(int32 argc, char** argv)
+	{
+		if (fWindow == NULL)
+			return;		// our own arguments, before ReadyToRun
+		if (argc > 1 && strcmp(argv[1], "--remove") == 0)
+			UpdateTray(true);
+		else
+			Activate();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what == B_SILENT_RELAUNCH) {
+			UpdateTray(false);
+			return;
+		}
+		BApplication::MessageReceived(message);
+	}
+
+private:
+	void Activate()
+	{
+		if (fWindow->Lock()) {
+			fWindow->Activate();
+			fWindow->Unlock();
+		}
+		fWindow->Reload();
+	}
+
+	HealthWindow*	fWindow;
+};
+
+
 // ---- the application: add the replicant, then get out of the way ----------
 
 class App : public BApplication {
@@ -1088,19 +1736,7 @@ public:
 
 	virtual void ReadyToRun()
 	{
-		BDeskbar deskbar;
-
-		if (deskbar.HasItem(REPLICANT_NAME))
-			deskbar.RemoveItem(REPLICANT_NAME);
-
-		if (!fRemove) {
-			app_info info;
-			if (be_app->GetAppInfo(&info) == B_OK) {
-				int32 id;
-				if (deskbar.AddItem(&info.ref, &id) != B_OK)
-					fprintf(stderr, "could not add the tray item\n");
-			}
-		}
+		UpdateTray(fRemove);
 		Quit();
 	}
 
@@ -1119,6 +1755,8 @@ Usage()
 		"       rbattery --remove     take it out of the tray\n"
 		"       rbattery --print      one line: charge, state, health\n"
 		"       rbattery --info       everything the battery reports\n"
+		"       rbattery --health     the battery health window\n"
+		"       rbattery --history    the recorded health history\n"
 		"       rbattery --watch [SECONDS [COUNT]]\n"
 		"                             print a reading every SECONDS (5) with\n"
 		"                             the smoothed rate, the time estimate and\n"
@@ -1272,6 +1910,30 @@ Watch(double interval, int count, bool notify)
 }
 
 
+// The history file as it is, after recording today's sample (if there is a
+// battery whose health is known).
+static int
+PrintHistory()
+{
+	BatteryReading reading;
+	BatteryDetails details;
+	if (ReadBattery(&reading, &details))
+		RecordHealth(details, Today());
+	HealthHistory* history = new HealthHistory;
+	LoadHistory(history);
+	BPath path;
+	HistoryPath(&path);
+	printf("%s: %d samples\n", path.Path(), history->Count());
+	for (int i = 0; i < history->Count(); i++) {
+		char line[HealthHistory::kLineLength];
+		HealthHistory::FormatLine(history->At(i), line, sizeof(line));
+		printf("%s\n", line);
+	}
+	delete history;
+	return 0;
+}
+
+
 static void
 PrintSettings()
 {
@@ -1323,6 +1985,13 @@ main(int argc, char** argv)
 			return PrintLine();
 		if (strcmp(command, "--info") == 0)
 			return PrintInfo();
+		if (strcmp(command, "--health") == 0) {
+			HealthApp app;
+			app.Run();
+			return 0;
+		}
+		if (strcmp(command, "--history") == 0)
+			return PrintHistory();
 		if (strcmp(command, "--settings") == 0) {
 			PrintSettings();
 			return 0;

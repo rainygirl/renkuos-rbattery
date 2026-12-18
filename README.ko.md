@@ -20,6 +20,13 @@ Haiku용 Deskbar 트레이 배터리 표시기입니다. 트레이에는 작은 
   ACPI 4.0 이전 펌웨어는 충전 사이클을 알려 주지 않습니다. 예를 들어 Sony
   VAIO P는 "Lion"과 "Sony Corporation"만 알려 주고 충전 사이클, 모델,
   일련번호는 알려 주지 않습니다.
+- **배터리 성능 기록**(아이콘 메뉴의 "배터리 성능 기록…"): 현재 배터리 성능과
+  그 변화를 그래프로 보여 줍니다. 트레이 항목이 실행 중일 때 하루에 한 번
+  날짜, 완충 용량, 설계 용량, 배터리 성능, 충전 사이클을 작은 텍스트 파일
+  `~/config/settings/rbattery_health`에 기록합니다. R Battery가 실행되지 않은
+  날은 기록이 없고, 1년쯤 지난 기록은 한 달에 하나만 남깁니다. 설계 용량을
+  알려 주지 않는 배터리는 성능을 기록할 수 없고, 충전 사이클이 없으면 없다고
+  표시합니다.
 - **알림**: 배터리 부족(기본 15%)과 배터리 위험(기본 7%) 알림을 방전할 때마다
   한 번씩 보내고, 충전기를 꽂으면 다시 준비합니다. 충전이 끝났을 때 알림도
   켤 수 있습니다. 아이콘 메뉴나 명령줄(아래)에서 설정합니다.
@@ -46,6 +53,8 @@ rbattery            # 트레이에 추가합니다. 재부팅 후에도 유지�
 ```sh
 rbattery --print        # 한 줄: 충전량, 상태, 배터리 성능
 rbattery --info         # 배터리가 알려 주는 모든 값(원시 값 포함)
+rbattery --health       # 배터리 성능 기록 창
+rbattery --history      # 기록된 배터리 성능 출력
 rbattery --watch 5      # 5초마다 측정값, 평균 소비율, 남은 시간 추정,
                         # 보낼 알림을 출력
 rbattery --settings     # 알림 설정 보기
@@ -54,6 +63,13 @@ rbattery --set warning=20 critical=5 full=on    # 0이면 그 알림을 끕니�
 
 설정은 `~/config/settings/rbattery_settings`에 저장되며, 실행 중인 트레이
 항목은 `--set`으로 바꾼 값을 바로 반영합니다.
+
+배터리가 없는 환경(가상 머신 등)에서 시험할 때는 `RBATTERY_FAKE_BATTERY`에
+파일 경로를 주거나 `~/config/settings/rbattery_fake_battery` 파일을 만들면
+드라이버 대신 그 파일에서 배터리 값을 읽습니다. 파일 내용은
+`cat /dev/power/acpi_battery/0`이 출력하는 드라이버의 텍스트 보고서와 같고,
+`Cycle Count N` 줄을 더할 수 있습니다. `RBATTERY_TODAY=YYYY-MM-DD`는 기록할
+날짜를 정합니다.
 
 `pkgman add-repo`가 `Operation not supported`로 실패하면 그 이미지의 네트워크
 킷에 TLS가 없는 것입니다. `https://` 대신 `http://`를 사용하세요.

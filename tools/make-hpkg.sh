@@ -21,7 +21,7 @@
 #              haiku-builder, /root/renku-arm64-work/generated.arm64)
 set -eu
 
-VERSION=1.1.0
+VERSION=1.2.0
 REVISION=${REVISION:-1}
 ARM64_CONTAINER=${ARM64_CONTAINER:-haiku-builder}
 ARM64_GENERATED=${ARM64_GENERATED:-/root/renku-arm64-work/generated.arm64}
@@ -64,7 +64,7 @@ name		$name
 version		$VERSION-$REVISION
 architecture	$arch
 summary		"Deskbar tray battery gauge"
-description	"R Battery reads the ACPI battery and shows the charge as a small battery icon in the Deskbar tray. The tooltip gives the percentage, the charging state, a smoothed time to empty or to full, and the battery health (last full charge against the design capacity). Click the icon for the battery details (cycle count, chemistry, model, serial number, as far as the firmware reports them) and to set the low battery notifications (by default at 15% and 7%, once per discharge) and an optional notification when charging has finished. Run rbattery once to add the tray item and rbattery --remove to take it away; rbattery --help lists the command line readings."
+description	"R Battery reads the ACPI battery and shows the charge as a small battery icon in the Deskbar tray. The tooltip gives the percentage, the charging state, a smoothed time to empty or to full, and the battery health (last full charge against the design capacity). Click the icon for the battery details (cycle count, chemistry, model, serial number, as far as the firmware reports them) and to set the low battery notifications (by default at 15% and 7%, once per discharge) and an optional notification when charging has finished. While it runs it records the battery health once a day, and the Battery health window shows it as a graph over time. Run rbattery once to add the tray item and rbattery --remove to take it away; rbattery --help lists the command line readings."
 packager	"${PACKAGER:-RENKU <renku@localhost>}"
 vendor		"${VENDOR:-RENKU}"
 copyrights {

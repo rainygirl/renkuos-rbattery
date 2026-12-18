@@ -22,6 +22,14 @@ battery health.
   the firmware reports them. Older (pre-ACPI 4.0) firmware has no cycle count;
   the Sony VAIO P, for one, reports "Lion" and "Sony Corporation" but no
   cycle count, model or serial number.
+- **Battery health history** ("Battery health…" in the icon's menu): the
+  current health and a graph of it over time. While the tray item runs it
+  records one sample a day (date, last full charge, design capacity, health,
+  cycle count) in `~/config/settings/rbattery_health`, a small text file; days
+  on which R Battery does not run have no sample, and samples older than
+  about a year are thinned to one a month. Batteries that do not report a
+  design capacity have no health to record, and a missing cycle count is
+  shown as such.
 - **Notifications**: a low battery warning (15% by default) and a critical
   one (7%), each once per discharge and armed again when the charger is
   plugged in; optionally one when charging has finished. Set them from the
@@ -50,6 +58,8 @@ From the command line (no tray item needed):
 ```sh
 rbattery --print        # one line: charge, state, health
 rbattery --info         # everything the battery reports, raw values too
+rbattery --health       # the battery health window
+rbattery --history      # the recorded health history
 rbattery --watch 5      # a reading every 5 s with the smoothed rate, the
                         # estimate and the notifications it would send
 rbattery --settings     # show the notification settings
@@ -58,6 +68,13 @@ rbattery --set warning=20 critical=5 full=on    # 0 turns a warning off
 
 The settings live in `~/config/settings/rbattery_settings`; a running tray item
 picks up changes made with `--set`.
+
+For testing without a battery (a virtual machine, say), R Battery reads the
+battery from a file instead of the driver when `RBATTERY_FAKE_BATTERY` names
+one or `~/config/settings/rbattery_fake_battery` exists. The file holds the
+driver's text report, as `cat /dev/power/acpi_battery/0` prints it, plus an
+optional `Cycle Count N` line. `RBATTERY_TODAY=YYYY-MM-DD` sets the date a
+sample is recorded under.
 
 If `pkgman add-repo` fails with `Operation not supported`, the network kit of
 that image has no TLS; use `http://` instead of `https://`.
