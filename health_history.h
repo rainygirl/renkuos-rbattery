@@ -154,7 +154,7 @@ public:
 	{
 		char date[16];
 		FormatDay(sample.day, date, sizeof(date));
-		char cycles[16];
+		char cycles[24];
 		if (sample.cycles >= 0)
 			snprintf(cycles, sizeof(cycles), "%ld", sample.cycles);
 		else
