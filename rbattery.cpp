@@ -1464,7 +1464,7 @@ HealthView::DrawGraph(BRect frame)
 {
 	int count = fHistory->Count();
 	if (count == 0) {
-		DrawEmpty(frame, T(S_H_NO_HISTORY));
+		DrawEmpty(frame, T(S_H_EMPTY));
 		return;
 	}
 
@@ -1598,7 +1598,7 @@ HealthView::Draw(BRect updateRect)
 	} else if (count == 1)
 		strlcpy(footer, T(S_H_ONE_SAMPLE), sizeof(footer));
 	else
-		strlcpy(footer, T(S_H_EMPTY), sizeof(footer));
+		strlcpy(footer, T(S_H_NO_HISTORY), sizeof(footer));
 
 	BFont small(be_plain_font);
 	small.SetSize(be_plain_font->Size() * 0.9f);
